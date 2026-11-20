@@ -39,6 +39,15 @@ enum StatementFileFormat: String, CaseIterable, Identifiable {
         // An OFX download's activity range cannot establish a billing cycle's closing date.
         statement.statementClosingDate ?? (self == .ofx ? nil : statement.statementPeriodEnd)
     }
+
+    /// Formats currently supported for a given catalog product.
+    /// CSV import currently parses only American Express Canada activity exports.
+    static func recommended(for product: CardProduct) -> [Self] {
+        if product.issuer == "American Express" && product.market == .cad {
+            return [.pdf, .csv, .ofx]
+        }
+        return [.pdf, .ofx]
+    }
 }
 
 /// On-device importer for PDF, CSV, OFX and QFX. Files are parsed locally
@@ -50,8 +59,42 @@ struct PDFImportView: View {
     /// Optional live card ID when opened from `CardDetailView`.
     var preselectedCardID: String? = nil
     var preselectedProductID: String? = nil
+    var initialNickname: String? = nil
+    var initialMask: String? = nil
+    var initialOpenedOn: Date? = nil
+    var initialRenewal: Date? = nil
     var format: StatementFileFormat = .pdf
     var onImported: (() -> Void)? = nil
+
+    struct NewCardDraft: Equatable {
+        let market: CurrencyCode
+        let productID: String
+        let nickname: String
+        let mask: String
+        let openedOn: Date
+    }
+
+    static func resolvedNewCardDraft(
+        for parsed: ParsedPDFStatement,
+        preselectedProduct: CardProduct?,
+        initialNickname: String?,
+        initialMask: String?,
+        initialOpenedOn: Date?,
+        today: Date
+    ) -> NewCardDraft {
+        let market = preselectedProduct?.market ?? parsed.currency
+        let productID = preselectedProduct?.id
+            ?? parsed.detectedProductID
+            ?? (parsed.currency == .cad ? "custom-ca" : "custom-us")
+        let nickname = initialNickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedMask = initialMask?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let mask = parsed.accountMask ?? trimmedMask
+        let earliest = parsed.transactions.map(\.posted).min()
+            ?? parsed.statementPeriodStart
+            ?? Day.addMonths(-12, to: today)
+        let openedOn = initialOpenedOn ?? earliest
+        return NewCardDraft(market: market, productID: productID, nickname: nickname, mask: mask, openedOn: openedOn)
+    }
 
     private var preselectedProduct: CardProduct? { preselectedProductID.flatMap(Catalog.exactProduct) }
 
@@ -409,6 +452,22 @@ struct PDFImportView: View {
                     bank: Catalog.issuer(matching: stmt.detectedIssuer, market: newCardMarket)
                 )
 
+                if newCardMarket != statementCurrency {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "arrow.left.arrow.right.circle")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("This new card is in \(newCardMarket.rawValue), while the statement is set to \(statementCurrency.rawValue).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Switch statement currency to \(newCardMarket.rawValue)") {
+                                statementCurrency = newCardMarket
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+
                 TextField(newProduct.name, text: $newCardNickname)
 
                 TextField("Last digits (optional)", text: $newCardMask)
@@ -655,18 +714,19 @@ struct PDFImportView: View {
         }
 
         // Pre-populate new-card draft in case the owner creates a new card.
-        self.newCardMarket = preselectedProduct?.market ?? parsed.currency
-        if let preselectedProduct {
-            self.newCardProductID = preselectedProduct.id
-        } else if let detectedProductID = parsed.detectedProductID {
-            self.newCardProductID = detectedProductID
-        } else {
-            self.newCardProductID = parsed.currency == .cad ? "custom-ca" : "custom-us"
-        }
-        self.newCardNickname = ""
-        self.newCardMask = parsed.accountMask ?? ""
-        let earliest = parsed.transactions.map(\.posted).min() ?? parsed.statementPeriodStart ?? Day.addMonths(-12, to: store.today)
-        self.newCardOpenedOn = Day.toLocal(earliest)
+        let draft = Self.resolvedNewCardDraft(
+            for: parsed,
+            preselectedProduct: preselectedProduct,
+            initialNickname: initialNickname,
+            initialMask: initialMask,
+            initialOpenedOn: initialOpenedOn,
+            today: store.today
+        )
+        self.newCardMarket = draft.market
+        self.newCardProductID = draft.productID
+        self.newCardNickname = draft.nickname
+        self.newCardMask = draft.mask
+        self.newCardOpenedOn = Day.toLocal(draft.openedOn)
 
         // Pre-populate payment due reminder when the PDF/CSV supplied an upcoming due date.
         self.reminderDateEdited = false
@@ -743,6 +803,7 @@ struct PDFImportView: View {
                     productID: newCardProductID,
                     mask: (4...5).contains(newCardMask.count) ? newCardMask : nil,
                     openedOn: Day.fromLocal(newCardOpenedOn),
+                    renewal: initialRenewal,
                     skipCrossSourceDuplicates: skipCrossSourceDuplicates
                 )
             }

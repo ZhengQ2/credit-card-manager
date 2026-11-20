@@ -595,11 +595,22 @@ struct ProductListView: View {
         _selection = selection
         self.market = market
         self.excludedProductIDs = excludedProductIDs
-        let banks = Catalog.issuers(market: market)
-        _bank = State(initialValue: initialBank.flatMap { b in banks.contains(b) && b != "Other" ? b : nil })
+        let availableBanks = Set(Self.bankOptions(market: market, excludedProductIDs: excludedProductIDs).map(\.issuer))
+        _bank = State(initialValue: initialBank.flatMap { b in availableBanks.contains(b) ? b : nil })
     }
 
-    private var banks: [String] { Catalog.issuers(market: market) }
+    static func bankOptions(market: CurrencyCode?, excludedProductIDs: Set<String>) -> [(issuer: String, count: Int)] {
+        let available = Catalog.products(market: market).filter { !excludedProductIDs.contains($0.id) && $0.issuer != "Other" }
+        let grouped = Dictionary(grouping: available, by: \.issuer)
+        return grouped.keys.sorted().compactMap { issuer in
+            guard let count = grouped[issuer]?.count, count > 0 else { return nil }
+            return (issuer, count)
+        }
+    }
+
+    private var bankOptions: [(issuer: String, count: Int)] {
+        Self.bankOptions(market: market, excludedProductIDs: excludedProductIDs)
+    }
 
     /// Bank filter narrows the list; the search box matches product names (and issuer when no bank is chosen).
     private var groups: [(issuer: String, products: [CardProduct])] {
@@ -625,8 +636,8 @@ struct ProductListView: View {
             Section {
                 Picker("Bank", selection: $bank) {
                     Text("All banks").tag(String?.none)
-                    ForEach(banks.filter { $0 != "Other" }, id: \.self) { b in
-                        Text("\(b) (\(Catalog.products(market: market).filter { $0.issuer == b }.count))").tag(Optional(b))
+                    ForEach(bankOptions, id: \.issuer) { option in
+                        Text("\(option.issuer) (\(option.count))").tag(Optional(option.issuer))
                     }
                 }
                 .pickerStyle(.menu)

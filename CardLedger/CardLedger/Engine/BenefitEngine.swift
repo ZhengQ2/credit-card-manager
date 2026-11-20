@@ -58,7 +58,7 @@ struct BenefitPeriod: Identifiable, Hashable {
     var canLogStatementCredit: Bool {
         guard rule.redemption == .statementCredit, usesLoggedUsage else { return false }
         switch card.connection {
-        case .manual, .csv, .pdf, .ofx: return true
+        case .manual, .csv, .pdf, .ofx, .disconnected: return true
         default: return false
         }
     }
@@ -98,15 +98,18 @@ struct BenefitResult {
 
 /// Matches issuer credits to eligible purchases and computes per-period balances (design §4).
 enum BenefitEngine {
-    /// `usage`: owner-logged credit use, in minor units per benefit period ID.
+    /// `usage`: owner-logged credit use, in minor units per benefit period ID (used when `usageLogs` is empty).
+    /// `usageLogs`: full dated usage records; when non-empty, applies the same currency and period-window
+    /// filters as `creditsRedeemed` so period balances and effective annual fees stay consistent.
     static func evaluate(cards: [Card], transactions: [Transaction], decisions: [String: ReviewDecision], today: Date,
-                         usage: [String: Int] = [:]) -> BenefitResult {
+                         usage: [String: Int] = [:], usageLogs: [UsageLog] = []) -> BenefitResult {
         var result = BenefitResult()
         for card in cards {
             let product = Catalog.product(card.productID)
             guard !product.benefits.isEmpty else { continue }
             let txs = transactions.filter { $0.cardID == card.id }
-            evaluate(card: card, product: product, txs: txs, decisions: decisions, today: today, usage: usage, into: &result)
+            evaluate(card: card, product: product, txs: txs, decisions: decisions, today: today,
+                     usage: usage, usageLogs: usageLogs, into: &result)
         }
         result.periods.sort { ($0.end, $0.rule.name) < ($1.end, $1.rule.name) }
         return result
@@ -149,7 +152,7 @@ enum BenefitEngine {
     }
 
     private static func evaluate(card: Card, product: CardProduct, txs: [Transaction], decisions: [String: ReviewDecision],
-                                 today: Date, usage: [String: Int], into result: inout BenefitResult) {
+                                 today: Date, usage: [String: Int], usageLogs: [UsageLog], into result: inout BenefitResult) {
         // 1. Build windows from the start of covered history through the current window.
         var periods: [String: BenefitPeriod] = [:]
         var order: [String] = []
@@ -386,11 +389,24 @@ enum BenefitEngine {
 
         applyRefunds(through: today)
         // 3. Remaining open purchases become "Awaiting credit" (within lag) or "Not credited".
+        let logsByPeriod = usageLogs.isEmpty ? [:] : Dictionary(grouping: usageLogs, by: \.periodID)
         for id in order {
             guard var p = periods[id] else { continue }
             // An imported issuer match supersedes owner-logged use for this period.
             if p.usesLoggedUsage {
-                p.confirmed = Money(min(p.cap.minor, max(0, usage[id] ?? 0)), p.cap.currency)
+                let logged: Int
+                if !usageLogs.isEmpty {
+                    logged = (logsByPeriod[id] ?? []).reduce(0) { sum, log in
+                        guard log.amount.currency == p.cap.currency,
+                              log.usedOn <= today,
+                              p.rule.redemption == .appCredit || (p.start <= log.usedOn && log.usedOn < p.end)
+                        else { return sum }
+                        return sum + log.amount.minor
+                    }
+                } else {
+                    logged = usage[id] ?? 0
+                }
+                p.confirmed = Money(min(p.cap.minor, max(0, logged)), p.cap.currency)
             }
             var awaitingMinor = 0
             // Only as much as the cap still allows can arrive; purchases beyond that won't be credited.

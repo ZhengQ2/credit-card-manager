@@ -200,10 +200,8 @@ final class Store {
         }
         effectiveTransactions = effective
         effectiveByID = Dictionary(uniqueKeysWithValues: effective.map { ($0.id, $0) })
-        let usage = Dictionary(grouping: usageLogs.filter { $0.usedOn <= today }, by: \.periodID)
-            .mapValues { $0.reduce(0) { $0 + $1.amount.minor } }
         benefits = BenefitEngine.evaluate(cards: cards, transactions: effective, decisions: decisions, today: today,
-                                          usage: usage)
+                                          usageLogs: usageLogs)
         updateBenefitNotifications()
     }
 

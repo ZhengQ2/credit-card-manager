@@ -9,6 +9,7 @@ struct BenefitUsageSection: View {
     @State private var saveFailed = false
 
     private var isStatementCredit: Bool { period.rule.redemption == .statementCredit }
+    private var isSuperseded: Bool { isStatementCredit && !period.usesLoggedUsage }
 
     var body: some View {
         let logs = store.usage(for: period.id)
@@ -21,10 +22,18 @@ struct BenefitUsageSection: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Day.format(log.usedOn))
+                            .foregroundStyle(isSuperseded ? Color.secondary : Color.primary)
                         if !log.note.isEmpty { Text(log.note).font(.caption).foregroundStyle(.secondary) }
+                        if isSuperseded {
+                            Text("Superseded by matched issuer credit")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
-                    Text(log.amount.formatted).monospacedDigit().foregroundStyle(.green)
+                    Text(log.amount.formatted)
+                        .monospacedDigit()
+                        .strikethrough(isSuperseded)
+                        .foregroundStyle(isSuperseded ? Color.secondary : Color.green)
                 }
                 .swipeActions { Button("Delete", role: .destructive) { store.deleteUsage(log.id) } }
             }
@@ -44,7 +53,9 @@ struct BenefitUsageSection: View {
         } header: {
             Text(isStatementCredit ? "Manually recorded credits" : "Used in the app")
         } footer: {
-            if isStatementCredit {
+            if isSuperseded {
+                Text("An issuer credit matched this period and takes precedence over these manual entries. Swipe an entry to remove it.")
+            } else if isStatementCredit {
                 Text("Recorded credits reduce the effective annual fee. Issuer credits matched later take precedence for this period.")
             } else {
                 Text("\(period.rule.redemption.label): applied in the merchant's app, not as a statement credit. Unused value usually expires at the end of the period.")
@@ -77,8 +88,13 @@ struct LogUsageSheet: View {
         return Money(NSDecimalNumber(decimal: minor).intValue, period.cap.currency)
     }
 
+    static func dateRange(for period: BenefitPeriod, today: Date) -> ClosedRange<Date> {
+        let upper = max(period.start, min(period.lastDay, today))
+        return Day.toLocal(period.start)...Day.toLocal(upper)
+    }
+
     private var localRange: ClosedRange<Date> {
-        Day.toLocal(period.start)...Day.toLocal(min(period.lastDay, store.today))
+        Self.dateRange(for: period, today: store.today)
     }
 
     var body: some View {
@@ -110,7 +126,7 @@ struct LogUsageSheet: View {
             }
             .onAppear {
                 amountText = period.remaining.decimal.formatted(.number.precision(.fractionLength(2)).grouping(.never))
-                let defaultDay = min(max(store.today, period.start), period.lastDay)
+                let defaultDay = max(period.start, min(period.lastDay, store.today))
                 date = Day.toLocal(defaultDay)
             }
             .alert("Check the amount and date, then try again", isPresented: $saveFailed) {

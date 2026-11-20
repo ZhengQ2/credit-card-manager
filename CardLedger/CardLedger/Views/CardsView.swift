@@ -396,12 +396,23 @@ struct AddCardView: View {
     @State private var nickname = ""
     @State private var mask = ""
     @State private var openedOn = Day.toLocal(Day.addMonths(-12, to: Day.today))
+    @State private var openedOnEdited = false
     @State private var hasRenewal = false
     @State private var renewal = Day.toLocal(Day.addMonths(1, to: Day.today))
     @State private var importFormat: StatementFileFormat?
     @State private var didImportStatement = false
 
     private var product: CardProduct { Catalog.product(productID) }
+
+    private var manualCardFooter: String {
+        if product.suggestsStatementImport {
+            return "Manual cards have no bank feed. Bank linking is unavailable for this card, so you can import statements instead. Never enter the full card number."
+        }
+        if product.plaidSupport == .limited {
+            return "Manual cards have no bank feed; Plaid linking for this bank is limited, so statement import is a reliable option. Never enter the full card number."
+        }
+        return "Manual cards have no bank feed; you can link the bank later. Never enter the full card number."
+    }
 
     var body: some View {
         NavigationStack {
@@ -426,16 +437,21 @@ struct AddCardView: View {
                             if digits != v { mask = digits }
                         }
                     DatePicker("Opened", selection: $openedOn, displayedComponents: .date)
+                        .onChange(of: openedOn) { _, _ in openedOnEdited = true }
                     Toggle("I know the renewal date", isOn: $hasRenewal)
                     if hasRenewal { DatePicker("Renewal", selection: $renewal, displayedComponents: .date) }
                 } footer: {
-                    Text("Manual cards have no bank feed; you can link the bank later. Never enter the full card number.")
+                    Text(manualCardFooter)
                 }
                 Section("This product") {
                     LabeledContent("Annual fee", value: product.annualFee.formatted)
                     LabeledContent("Rewards", value: Catalog.program(product.programID).name)
                     if let support = product.plaidSupport {
                         LabeledContent("Bank linking", value: support.label)
+                    }
+                    if product.plaidSupport == .limited {
+                        Text("Plaid linking for this bank can be unreliable or drop descriptions. Statement import is available as a fallback.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     if !product.benefits.isEmpty {
                         LabeledContent("Tracked credits", value: "\(product.benefits.count)")
@@ -447,12 +463,12 @@ struct AddCardView: View {
                 if product.suggestsStatementImport {
                     Section {
                         Menu("Import a statement", systemImage: "square.and.arrow.down") {
-                            ForEach(StatementFileFormat.allCases) { format in
+                            ForEach(StatementFileFormat.recommended(for: product)) { format in
                                 Button(format.title, systemImage: format.icon) { importFormat = format }
                             }
                         }
                     } footer: {
-                        Text("Bank linking is unavailable for this card. Import a supported statement to add its history.")
+                        Text("Bank linking is unavailable for this card. Import a PDF or OFX/QFX statement to add its history.")
                     }
                 }
             }
@@ -461,7 +477,15 @@ struct AddCardView: View {
             .sheet(item: $importFormat, onDismiss: {
                 if didImportStatement { dismiss() }
             }) { format in
-                PDFImportView(preselectedProductID: productID, format: format, onImported: { didImportStatement = true })
+                PDFImportView(
+                    preselectedProductID: productID,
+                    initialNickname: nickname,
+                    initialMask: mask,
+                    initialOpenedOn: openedOnEdited ? Day.fromLocal(openedOn) : nil,
+                    initialRenewal: hasRenewal ? Day.fromLocal(renewal) : nil,
+                    format: format,
+                    onImported: { didImportStatement = true }
+                )
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

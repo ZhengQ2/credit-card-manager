@@ -21,7 +21,16 @@ extension Store {
             try? JSONDecoder().decode([WatchlistEntry].self, from: Data($0.utf8))
         } ?? []
         var seen: Set<String> = []
-        watchlist = entries.filter { seen.insert($0.productID).inserted }
+        watchlist = entries.filter { entry in
+            let id = entry.productID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !id.isEmpty && seen.insert(entry.productID).inserted
+        }
+    }
+
+    /// Product IDs excluded from the watchlist picker (already watchlisted cards plus generic `Other` fallbacks).
+    var watchlistExcludedProductIDs: Set<String> {
+        let genericIDs = Catalog.products.filter { $0.issuer == "Other" }.map(\.id)
+        return Set(watchlist.map(\.productID)).union(genericIDs)
     }
 
     func saveWatchlistEntry(productID: String, note: String) throws {
