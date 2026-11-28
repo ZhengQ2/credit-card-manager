@@ -95,8 +95,7 @@ final class ServiceClient {
     /// Invoked when the service invalidates the session (e.g. refresh returned 401) so `Store` stays in sync.
     var onSessionEnded: (@MainActor () -> Void)?
 
-    init() {
-        let cfg = URLSessionConfiguration.ephemeral
+    init(configuration cfg: URLSessionConfiguration = .ephemeral) {
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         cfg.httpCookieStorage = nil
@@ -244,10 +243,28 @@ final class ServiceClient {
     }
 
     func registerPasskey(id: String, credential: [String: Any]) async throws -> SecurityStatus {
-        try await request("POST", "/v1/auth/passkeys/registration/verify", body: ["id": id, "credential": credential])
+        try await changeSecurity {
+            let response: PasskeyEnrollment = try await request("POST", "/v1/auth/passkeys/registration/verify",
+                                                                body: ["id": id, "credential": credential])
+            return (response.tokens, response.status)
+        }
     }
 
     func removePasskey(id: String) async throws { try await changeSecurity("DELETE", "/v1/auth/passkeys/\(id)") }
+
+    private struct PasskeyEnrollment: Decodable {
+        let status: SecurityStatus
+        let tokens: TokenResponse?
+
+        init(from decoder: Decoder) throws {
+            status = try SecurityStatus(from: decoder)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            // Older services return the same status fields and keep the current session.
+            tokens = try fields.decodeIfPresent(TokenResponse.self, forKey: .tokens)
+        }
+
+        private enum CodingKeys: CodingKey { case tokens }
+    }
 
     private func changeSecurity(_ method: String, _ path: String, fields: [String: String] = [:]) async throws {
         try await changeSecurity {
@@ -256,13 +273,13 @@ final class ServiceClient {
         }
     }
 
-    private func changeSecurity<Result>(_ update: () async throws -> (TokenResponse, Result)) async throws -> Result {
+    private func changeSecurity<Result>(_ update: () async throws -> (TokenResponse?, Result)) async throws -> Result {
         guard let current = account else { throw ServiceError.notSignedIn }
         guard !changingSecurity else { throw ServiceError.server(code: "security_changed", retryable: true) }
         changingSecurity = true
         defer { changingSecurity = false }
         let (tokens, result) = try await update()
-        try saveSession(tokens, baseURL: current.baseURL, environment: current.environment)
+        if let tokens { try saveSession(tokens, baseURL: current.baseURL, environment: current.environment) }
         return result
     }
 

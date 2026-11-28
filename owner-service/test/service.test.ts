@@ -1,6 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
@@ -12,13 +15,14 @@ const rpID = 'ledger.example.com';
 const origin = `https://${rpID}`;
 const appID = 'TESTTEAM00.net.example.CardLedger';
 const env = {
-  ...process.env, PLAID_ENV: 'mock', STORE: 'memory', MAILER: 'console', PORT: String(port), HOST: '127.0.0.1',
+  PLAID_ENV: 'mock', STORE: 'memory', MAILER: 'console', PORT: String(port), HOST: '127.0.0.1',
   JWT_SECRET: randomBytes(32).toString('base64'), CODE_PEPPER: randomBytes(32).toString('base64'),
   LOCAL_SEAL_KEY: randomBytes(32).toString('base64'), MOCK_MUTATION: '1', PLAID_BILL_ALERTS: '1', MAX_CONNECTIONS_PER_USER: '2',
-  SSM_PARAMETER_PATH: '', KMS_KEY_ID: '', PUBLIC_URL: origin, PASSKEY_RP_ID: rpID, PASSKEY_APP_ID: appID, VAULT_KEY: '',
+  PUBLIC_URL: origin, PASSKEY_RP_ID: rpID, PASSKEY_APP_ID: appID,
 };
 const base = `http://127.0.0.1:${port}`;
-let server: ChildProcess;
+let server: ChildProcess | undefined;
+let fixture: string | undefined;
 let logs = '';
 let auth = '';
 let refreshToken = '';
@@ -31,8 +35,17 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   return { status: res.status, body: await res.json() as any, headers: res.headers };
 }
 
+function stageService(source: string, target: string) {
+  // The server resolves .env relative to its own source, even when spawned with a different cwd.
+  cpSync(resolve(source, 'src'), resolve(target, 'src'), { recursive: true });
+  cpSync(resolve(source, 'package.json'), resolve(target, 'package.json'));
+  symlinkSync(resolve(source, 'node_modules'), resolve(target, 'node_modules'), 'dir');
+}
+
 before(async () => {
-  server = spawn(process.execPath, ['src/server.ts'], { cwd: root, env });
+  fixture = mkdtempSync(resolve(tmpdir(), 'card-ledger-service-'));
+  stageService(root, fixture);
+  server = spawn(process.execPath, ['src/server.ts'], { cwd: fixture, env });
   server.stdout!.on('data', (d) => { logs += d; });
   server.stderr!.on('data', (d) => { logs += d; });
   for (let i = 0; i < 50; i++) {
@@ -42,7 +55,35 @@ before(async () => {
   throw new Error(`server did not start:\n${logs}`);
 });
 
-after(() => { server.kill(); });
+after(async () => {
+  try {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, 'exit');
+      server.kill();
+      await exited;
+    }
+  } finally {
+    if (fixture) rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('the test fixture excludes dotenv cloud configuration from the source checkout', (t) => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'card-ledger-fixture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = resolve(dir, 'source');
+  const target = resolve(dir, 'target');
+  mkdirSync(resolve(source, 'src'), { recursive: true });
+  mkdirSync(resolve(source, 'node_modules'));
+  mkdirSync(target);
+  writeFileSync(resolve(source, 'package.json'), '{}');
+  writeFileSync(resolve(source, '.env'), 'SSM_PARAMETER_PATH=/synthetic/test\nKMS_KEY_ID=alias/synthetic-test\n');
+
+  stageService(source, target);
+
+  assert.deepEqual(readdirSync(target).sort(), ['node_modules', 'package.json', 'src']);
+  assert.ok(lstatSync(resolve(target, 'src')).isDirectory(), 'the server source must resolve inside the fixture');
+  assert.match(logs, /Card Ledger API \(mock, store=memory, sealer=local\)/);
+});
 
 /** The mock mailer logs codes; read the newest one for this address. */
 async function latestCode(email: string): Promise<string> {
@@ -387,19 +428,6 @@ test('an existing email account can enroll password, TOTP and a passkey on the s
   assert.deepEqual((await call('GET', '/v1/auth/security', undefined, firstAuth)).body,
     { totpEnabled: false, passwordEnabled: false, passkeysEnabled: true, passkeys: [] });
 
-  const registration = await call('POST', '/v1/auth/passkeys/registration/start', undefined, firstAuth);
-  assert.equal(registration.status, 200);
-  assert.deepEqual(registration.body.excludedCredentialIDs, []);
-  const key = virtualPasskey(registration.body.userID);
-  const registered = await call('POST', '/v1/auth/passkeys/registration/verify', {
-    id: registration.body.id, credential: key.register(registration.body.challenge),
-  }, firstAuth);
-  assert.equal(registered.status, 200);
-  assert.equal(registered.body.passkeys[0].id, key.id);
-  assert.equal(registered.body.passwordEnabled, false);
-  const again = await call('POST', '/v1/auth/passkeys/registration/start', undefined, firstAuth);
-  assert.deepEqual(again.body.excludedCredentialIDs, [key.id]);
-
   assert.equal((await call('PUT', '/v1/auth/password', { password: 'short' }, firstAuth)).body.error, 'password_length');
   const addedPassword = await call('PUT', '/v1/auth/password', { password }, firstAuth);
   assert.equal(addedPassword.status, 200);
@@ -411,18 +439,42 @@ test('an existing email account can enroll password, TOTP and a passkey on the s
   assert.equal(passwordLogin.status, 200);
   assert.equal(passwordLogin.body.user.id, first.user.id);
   const passwordAuth = bearer(passwordLogin.body.accessToken);
+  assert.equal((await call('GET', '/v1/me', undefined, bearer(addedPassword.body.accessToken))).status, 200);
 
-  const setup = await call('POST', '/v1/auth/totp/setup', undefined, passwordAuth);
+  const registration = await call('POST', '/v1/auth/passkeys/registration/start', undefined, passwordAuth);
+  assert.equal(registration.status, 200);
+  assert.deepEqual(registration.body.excludedCredentialIDs, []);
+  const key = virtualPasskey(registration.body.userID);
+  const registered = await call('POST', '/v1/auth/passkeys/registration/verify', {
+    id: registration.body.id, credential: key.register(registration.body.challenge),
+  }, passwordAuth);
+  assert.equal(registered.status, 200);
+  assert.equal(registered.body.passkeys[0].id, key.id);
+  assert.equal(registered.body.passwordEnabled, true);
+  for (const old of [passwordLogin.body, addedPassword.body]) {
+    assert.equal((await call('GET', '/v1/me', undefined, bearer(old.accessToken))).status, 401);
+    assert.equal((await call('POST', '/v1/auth/refresh', { refreshToken: old.refreshToken })).status, 401);
+  }
+  assert.equal(registered.body.tokens.user.id, first.user.id);
+  const refreshed = await call('POST', '/v1/auth/refresh', { refreshToken: registered.body.tokens.refreshToken });
+  assert.equal(refreshed.status, 200);
+  const registeredAuth = bearer(refreshed.body.accessToken);
+  const again = await call('POST', '/v1/auth/passkeys/registration/start', undefined, registeredAuth);
+  assert.deepEqual(again.body.excludedCredentialIDs, [key.id]);
+
+  const otherLogin = await call('POST', '/v1/auth/password/verify', { email, password });
+  assert.equal(otherLogin.status, 200);
+  const setup = await call('POST', '/v1/auth/totp/setup', undefined, registeredAuth);
   assert.equal(setup.status, 200);
   const totp = URI.parse(setup.body.uri);
   const timestamp = Date.now();
   const setupCode = totp.generate({ timestamp });
-  const fromOtherSession = await call('POST', '/v1/auth/totp/enable', { id: setup.body.id, code: setupCode }, bearer(addedPassword.body.accessToken));
+  const fromOtherSession = await call('POST', '/v1/auth/totp/enable', { id: setup.body.id, code: setupCode }, bearer(otherLogin.body.accessToken));
   assert.equal(fromOtherSession.body.error, 'challenge_invalid_or_expired');
-  const enabled = await call('POST', '/v1/auth/totp/enable', { id: setup.body.id, code: setupCode }, passwordAuth);
+  const enabled = await call('POST', '/v1/auth/totp/enable', { id: setup.body.id, code: setupCode }, registeredAuth);
   assert.equal(enabled.status, 200);
   assert.equal(enabled.body.recoveryCodes.length, 10);
-  assert.equal((await call('POST', '/v1/auth/refresh', { refreshToken: passwordLogin.body.refreshToken })).status, 401);
+  assert.equal((await call('POST', '/v1/auth/refresh', { refreshToken: refreshed.body.refreshToken })).status, 401);
   const securedAuth = bearer(enabled.body.tokens.accessToken);
   const security = await call('GET', '/v1/auth/security', undefined, securedAuth);
   assert.equal(security.body.passkeys[0].id, key.id);

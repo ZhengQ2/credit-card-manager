@@ -221,6 +221,8 @@ struct AccountSecurityView: View {
             let options = try await store.client.startPasskeyRegistration()
             let credential = try await AccountPasskeys.registration(options, for: url, using: authorizationController)
             status = try await store.client.registerPasskey(id: options.id, credential: credential)
+            cancelSetup()
+            store.updateAccountSession()
         }
     }
 

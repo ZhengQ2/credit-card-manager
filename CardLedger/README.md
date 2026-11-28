@@ -17,7 +17,7 @@ To check iPhone Duo, use Device Hub to open and close the simulator while viewin
 
 Existing users sign in with their usual email code, then open **Settings → Sign-in security** to set a password, add a passkey, or enable two-factor authentication. A password is optional. With two-factor authentication on, email and password sign-in both require an authenticator code or a one-time recovery code. Save the recovery codes shown during setup. A saved passkey signs in through Face ID, Touch ID, or the device passcode.
 
-Passkeys require the [API passkey configuration](../owner-service/README.md#deploy-sign-in-security) and an app signed with Associated Domains. Release is configured for `webcredentials:api.zhengqiu.net`. A Debug build leaves the entitlement off by default. To test with an eligible provisioning profile and HTTPS service, set `CARD_LEDGER_PASSKEY_DOMAIN` to the service host and `CODE_SIGN_ENTITLEMENTS=Config/Passkeys.entitlements` in the Debug build settings.
+Adding or removing a passkey signs out other devices. Passkeys require the [API passkey configuration](../owner-service/README.md#deploy-sign-in-security) and an app signed with Associated Domains. Release is configured for `webcredentials:api.zhengqiu.net`. A Debug build leaves the entitlement off by default. To test with an eligible provisioning profile and HTTPS service, set `CARD_LEDGER_PASSKEY_DOMAIN` to the service host and `CODE_SIGN_ENTITLEMENTS=Config/Passkeys.entitlements` in the Debug build settings.
 
 ## Bank data and bill alerts
 
