@@ -140,7 +140,7 @@ In a Debug build of the app, set **Developer → Service URL** on the sign-in sc
 
 ## API
 
-Health, the Apple association file, email/password/passkey sign-in, second-factor verification, refresh, and the Plaid webhook are public. Other routes require `Authorization: Bearer <access token>`. Changing sign-in settings requires a session created in the last 10 minutes. Password changes, two-factor changes, and passkey removal replace the current session and revoke earlier sessions.
+Health, the Apple association file, email/password/passkey sign-in, second-factor verification, refresh, and the Plaid webhook are public. Other routes require `Authorization: Bearer <access token>`. Changing sign-in settings requires a session created in the last 10 minutes. Password changes, two-factor changes, and adding or removing a passkey replace the current session and revoke earlier sessions. Older iOS builds require a new sign-in after adding a passkey to the updated service.
 
 | Route | Purpose |
 |---|---|
@@ -153,7 +153,7 @@ Health, the Apple association file, email/password/passkey sign-in, second-facto
 | `POST /v1/auth/totp/setup` and `/v1/auth/totp/enable` | Start and verify authenticator setup. Enabling returns replacement session tokens and ten one-time recovery codes. |
 | `DELETE /v1/auth/totp` | Disable authenticator sign-in and issue replacement session tokens. |
 | `POST /v1/auth/passkeys/start` and `/v1/auth/passkeys/verify` | Issue an assertion challenge and verify the signed passkey response. |
-| `POST /v1/auth/passkeys/registration/start` and `/v1/auth/passkeys/registration/verify` | Issue a registration challenge and verify a new credential for the signed-in account. |
+| `POST /v1/auth/passkeys/registration/start` and `/v1/auth/passkeys/registration/verify` | Issue a registration challenge and verify a new credential for the signed-in account. Verification returns the updated security status fields and replacement session tokens in `tokens`. |
 | `DELETE /v1/auth/passkeys/:id` | Remove an enrolled passkey and issue replacement session tokens. |
 | `POST /v1/auth/refresh` | `{refreshToken}`. Rotates and returns new tokens |
 | `POST /v1/auth/sign-out` | Ends this session |
@@ -199,8 +199,9 @@ npm test
 npm run typecheck
 ```
 
-The end-to-end suite runs the API in mock mode. It covers:
+The end-to-end suite runs the API on loopback from a temporary directory with synthetic environment settings, an in-memory store, and local sealing. The mock server uses no checkout `.env` or inherited service or AWS configuration. The suite covers:
 - Email sign-in, code lockout, and refresh rotation with reuse detection
+- Passkey enrollment and revocation of prior sessions
 - Invite-only sign-up and the per-user connection limit
 - Isolation between users
 - Idempotent connect, pagination, mutation recovery, and pending→posted linkage

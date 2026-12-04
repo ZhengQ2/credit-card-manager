@@ -273,10 +273,12 @@ export class AccountFactors {
     if (!result.verified || !result.registrationInfo) throw new AuthError(401, 'passkey_invalid');
     const credential = result.registrationInfo.credential;
     if (security.passkeys.some((p) => p.id === credential.id)) throw new AuthError(409, 'passkey_already_registered');
-    return this.status(await this.save(user, { ...security, passkeys: [...security.passkeys, {
+    const updated = await this.save(user, { ...security, epoch: security.epoch + 1, passkeys: [...security.passkeys, {
       id: credential.id, counter: credential.counter, publicKey: Buffer.from(credential.publicKey).toString('base64url'),
       createdAt: new Date().toISOString(),
-    }] }));
+    }] });
+    await this.accounts.signOut(claims.sid).catch(() => undefined);
+    return { ...this.status(updated), tokens: await this.accounts.openSession(updated) };
   }
 
   async startPasskeySignIn() {
